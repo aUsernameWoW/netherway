@@ -3,7 +3,7 @@ module github.com/aUsernameWoW/netherway
 go 1.26.9
 
 require (
-	github.com/eclipse/paho.mqtt.golang v1.5.1
+	github.com/eclipse/paho.mqtt.golang v1.5.2
 	github.com/mochi-mqtt/server/v2 v2.7.9
 	github.com/pires/go-proxyproto v0.16.0
 	github.com/threatexpert/gonc/v2 v2.6.9
