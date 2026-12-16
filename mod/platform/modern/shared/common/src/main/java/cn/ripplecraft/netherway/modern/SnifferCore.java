@@ -2,6 +2,7 @@ package cn.ripplecraft.netherway.modern;
 
 import cn.ripplecraft.netherway.core.L10n;
 import cn.ripplecraft.netherway.core.MqttConnect;
+import cn.ripplecraft.netherway.core.RelayWarnings;
 import cn.ripplecraft.netherway.core.PreauthProtocol;
 import cn.ripplecraft.netherway.core.PreauthService;
 import io.netty.bootstrap.Bootstrap;
@@ -20,6 +21,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -84,14 +86,17 @@ public final class SnifferCore {
         final PreauthService preauth;
         final boolean proxyProtocol;
         final int rendezvousPort;
+        final BooleanSupplier canRelay;
+        final RelayWarnings warnings = new RelayWarnings();
         final AddressRewriter rewriter;
         final ExecutorService worker;
 
-        Context(PreauthService preauth, boolean proxyProtocol, int rendezvousPort,
+        Context(PreauthService preauth, boolean proxyProtocol, int rendezvousPort, BooleanSupplier canRelay,
                 AddressRewriter rewriter, ExecutorService worker) {
             this.preauth = preauth;
             this.proxyProtocol = proxyProtocol;
             this.rendezvousPort = rendezvousPort;
+            this.canRelay = canRelay;
             this.rewriter = rewriter;
             this.worker = worker;
         }
@@ -108,7 +113,7 @@ public final class SnifferCore {
      *                 is set, may be null when stripping is disabled
      */
     public static void install(PreauthService preauth, boolean proxyProtocol,
-                               int rendezvousPort, AddressRewriter rewriter) {
+                               int rendezvousPort, BooleanSupplier canRelay, AddressRewriter rewriter) {
         if (preauth == null && !proxyProtocol && rendezvousPort <= 0) {
             return;
         }
@@ -121,7 +126,7 @@ public final class SnifferCore {
                         return t;
                     }
                 });
-        active = new Context(preauth, proxyProtocol, rendezvousPort, rewriter, worker);
+        active = new Context(preauth, proxyProtocol, rendezvousPort, canRelay, rewriter, worker);
         if (preauth != null) {
             LOG.info(L10n.tr("sniffer.preauthHooked", 1));
         }
@@ -241,6 +246,11 @@ public final class SnifferCore {
                 if (mqtt.booleanValue()) {
                     mode = Mode.RELAY;
                     takeover(c);
+                    if (!ctx.canRelay.getAsBoolean()) {
+                        releasePending();
+                        c.close();
+                        return;
+                    }
                     connectRendezvous(c);
                     return;
                 }
@@ -265,11 +275,16 @@ public final class SnifferCore {
                 @Override
                 public void operationComplete(ChannelFuture f) {
                     if (!f.isSuccess()) {
-                        LOG.warn(L10n.tr("sniffer.rendezvousDialFailed",
-                                ctx.rendezvousPort, f.cause()));
+                        String warning = ctx.warnings.failed(ctx.rendezvousPort, f.cause(), System.nanoTime());
+                        if (warning != null) {
+                            LOG.warn(warning);
+                        }
                         releasePending();
                         front.close();
                         return;
+                    }
+                    if (ctx.warnings.recovered()) {
+                        LOG.info(L10n.tr("sniffer.relayRecovered", ctx.rendezvousPort));
                     }
                     upstream = f.channel();
                     ByteBuf head = pending;

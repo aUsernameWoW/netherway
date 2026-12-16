@@ -408,6 +408,9 @@ public final class L10n {
         def("agent.earlyExitTail",
                 "The agent exited without reporting an outcome: {0}",
                 "agent 未给出结果即退出：{0}");
+        def("binary.notExecutable",
+                "Agent {0} is not readable or executable by {1}; check permissions and noexec mounts",
+                "用户 {1} 无法读取或执行 Agent {0}，请检查文件权限和挂载选项 noexec");
         def("binary.missing",
                 "The jar has no agent binary for this platform: {0} (platform {1})",
                 "jar 内缺少当前平台的 agent: {0}（平台 {1}）");
@@ -662,6 +665,12 @@ public final class L10n {
                 "Failed to install the connection sniffer (unexpected MC internals?). "
                         + "If serve runs with -proxy-protocol, turn that off first or players cannot connect",
                 "嗅探器挂载失败（MC 内部结构与预期不符？）。serve 侧若开着 -proxy-protocol 请先关掉，否则玩家会连不上");
+        def("sniffer.relayFailures",
+                "Embedded rendezvous on port {0}: {1} more connection failures since the last warning",
+                "内嵌会合点端口 {0} 自上次告警后又有 {1} 次连接失败");
+        def("sniffer.relayRecovered",
+                "Connection to the embedded rendezvous on port {0} recovered",
+                "内嵌会合点端口 {0} 已恢复连接");
         def("sniffer.rendezvousDialFailed",
                 "Failed to connect to the embedded rendezvous at 127.0.0.1:{0}; this player's tunnel cannot be "
                         + "established (is the built-in serve running?): {1}",
@@ -783,6 +792,9 @@ public final class L10n {
         def("serve.startFailed",
                 "Failed to start the built-in serve",
                 "内置 serve 启动失败");
+        def("serve.restarting",
+                "Built-in serve exited (code {0}); restarting in {1}s",
+                "内置 serve 已退出（码 {0}），将在 {1} 秒后重启");
         def("serve.exited",
                 "The built-in serve exited (code {0}). The tunnel backend reconnects on its own after network "
                         + "drops, so an outright exit usually means a configuration error (server.backend / "

@@ -3,7 +3,6 @@ package cn.ripplecraft.netherway.modern;
 import cn.ripplecraft.netherway.core.Credentials;
 import cn.ripplecraft.netherway.core.InviteCode;
 import cn.ripplecraft.netherway.core.L10n;
-import cn.ripplecraft.netherway.core.ShortCode;
 import cn.ripplecraft.netherway.core.PreauthService;
 import cn.ripplecraft.netherway.core.telemetry.TelemetryCollector;
 import cn.ripplecraft.netherway.core.telemetry.TelemetryEnvironment;
@@ -30,9 +29,14 @@ public final class ServerRuntime {
     private final ModConfig config;
     private final TelemetryWiring telemetryWiring;
     private final SnifferCore.AddressRewriter addressRewriter;
-    private ServerAgentHost agent;
+    private volatile ServerAgentHost agent;
     /** 短码用的第二个 serve（走默认公共 broker，见 ServerAgentHost 的参数覆盖构造器）。 */
     private ServerAgentHost shortCodeAgent;
+
+    private boolean canRelay() {
+        ServerAgentHost current = agent;
+        return current != null && current.canRelay();
+    }
 
     /**
      * @param addressRewriter platform hook for the PROXY-protocol address
@@ -67,7 +71,7 @@ public final class ServerRuntime {
         }
         int rendezvousPort = resolveRendezvousPort();
         SnifferCore.install(host == null ? null : new PreauthService(host),
-                !config.serveProxyProtocol().isEmpty(), rendezvousPort, addressRewriter);
+                !config.serveProxyProtocol().isEmpty(), rendezvousPort, this::canRelay, addressRewriter);
 
         if (!config.serverRunAgent()) {
             return;
@@ -86,7 +90,6 @@ public final class ServerRuntime {
         if (!shortCode.isEmpty()) {
             shortCodeAgent = ServerAgentHost.forShortCode(config, shortCode);
             shortCodeAgent.start(workDir, port, 0);
-            LOG.info(L10n.tr("shortcode.enabled", ShortCode.PREFIX));
         }
     }
 
