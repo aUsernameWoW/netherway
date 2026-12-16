@@ -31,6 +31,7 @@ public final class SelfTest {
         testPlatformEmulationFallback();
         testBinaryStoreExtractsAndCleans();
         testBinaryStoreEmulationFallback();
+        testRelayWarnings();
         testJsonBasics();
         testJsonEscapes();
         testJsonRejectsNested();
@@ -296,6 +297,40 @@ public final class SelfTest {
         check("新鲜半成品保留（可能有并发提取）", Files.exists(freshPart));
 
         check("重复调用命中同一路径", store.ensureExtracted().equals(exe) && Files.exists(exe));
+
+        byte[] corrupt = agent.clone();
+        corrupt[0] ^= 1;
+        Files.write(exe, corrupt);
+        check("同长度损坏的缓存不能复用",
+                java.util.Arrays.equals(Files.readAllBytes(store.ensureExtracted()), agent));
+
+        if (Files.getFileStore(dir).supportsFileAttributeView("posix")) {
+            jar.put("natives/linux-amd64/netherway", agent);
+            BinaryStore linux = new BinaryStore(dir, Platform.detect("Linux", "amd64"), fakeJar(jar));
+            Path original = linux.ensureExtracted();
+            Files.setPosixFilePermissions(original,
+                    java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"));
+            Path fresh = linux.ensureExtracted();
+            check("缺执行位时改用独立可执行副本", !original.equals(fresh)
+                    && Files.isExecutable(fresh) && !Files.isExecutable(original)
+                    && java.util.Arrays.equals(Files.readAllBytes(fresh), agent));
+            check("同一进程复用私有副本", fresh.equals(linux.ensureExtracted()));
+            Files.delete(original);
+            Files.createSymbolicLink(original, manual);
+            Path isolated = linux.ensureExtracted();
+            check("不跟随缓存链接修改目标", !original.equals(isolated)
+                    && Files.isSymbolicLink(original) && Files.size(manual) == 1
+                    && java.util.Arrays.equals(Files.readAllBytes(isolated), agent));
+        }
+    }
+
+    private static void testRelayWarnings() {
+        RelayWarnings warnings = new RelayWarnings();
+        Exception failure = new java.io.IOException("refused");
+        check("首次会合拨号失败立即告警", warnings.failed(1234, failure, 0) != null);
+        check("一分钟内合并重复错误", warnings.failed(1234, failure, 1) == null);
+        check("一分钟后输出汇总", warnings.failed(1234, failure, 60000000000L).contains("2 次"));
+        check("恢复只记录一次", warnings.recovered() && !warnings.recovered());
     }
 
     private static void testBinaryStoreEmulationFallback() throws Exception {

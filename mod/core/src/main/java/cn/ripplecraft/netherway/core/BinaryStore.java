@@ -11,8 +11,7 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermission;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.util.HashSet;
-import java.util.Set;
+import java.util.EnumSet;
 import java.util.regex.Pattern;
 
 /**
@@ -36,6 +35,7 @@ public final class BinaryStore {
     private final Path cacheDir;
     private final Platform platform;
     private final ClassLoader loader;
+    private Path privateCopy;
 
     public BinaryStore(Path cacheDir, Platform platform) {
         this(cacheDir, platform, BinaryStore.class.getClassLoader());
@@ -58,7 +58,7 @@ public final class BinaryStore {
      * {@link Platform#emulationFallback()}（如 Windows ARM64 借系统的
      * x64 转译层跑 amd64 二进制），两者都没有才报错。
      */
-    public Path ensureExtracted() throws IOException {
+    public synchronized Path ensureExtracted() throws IOException {
         Platform effective = platform;
         byte[] payload = tryReadResource(platform.resourcePath());
         if (payload == null) {
@@ -88,12 +88,18 @@ public final class BinaryStore {
         Files.createDirectories(cacheDir);
         Path exe = cacheDir.resolve(target);
 
-        if (Files.isRegularFile(exe) && Files.size(exe) == payload.length) {
-            ensureExecutable(exe);
+        if (canReuse(exe, payload)) {
             cleanupStale(exe);
             return exe;
         }
 
+        // 切换面板用户时，旧文件可能属于他人。既不 chmod，也不覆盖对方的文件。
+        if (!platform.isWindows() && Files.exists(exe, LinkOption.NOFOLLOW_LINKS)) {
+            if (privateCopy == null || !canReuse(privateCopy, payload)) {
+                privateCopy = extractPrivate(target, payload);
+            }
+            return privateCopy;
+        }
         // 先写临时文件再原子改名：游戏可能被同时启动两份，
         // 直接写目标路径会让一个进程读到另一个进程写了一半的文件。
         Path tmp = Files.createTempFile(cacheDir, "netherway-", ".part");
@@ -111,7 +117,7 @@ public final class BinaryStore {
             Files.deleteIfExists(tmp);
         }
 
-        ensureExecutable(exe);
+        requireExecutable(exe);
         cleanupStale(exe);
         return exe;
     }
@@ -215,20 +221,70 @@ public final class BinaryStore {
         }
     }
 
-    private void ensureExecutable(Path file) {
+    // 文件名来自 jar 的摘要，不能证明磁盘文件仍然一致。逐块比对，不再分配一份完整载荷。
+    private boolean canReuse(Path file, byte[] payload) {
+        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || !Files.isReadable(file)
+                || (!platform.isWindows() && !Files.isExecutable(file))) {
+            return false;
+        }
+        try (InputStream in = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
+            byte[] buf = new byte[8192];
+            int offset = 0;
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                if (n > payload.length - offset) {
+                    return false;
+                }
+                for (int i = 0; i < n; i++) {
+                    if (buf[i] != payload[offset++]) {
+                        return false;
+                    }
+                }
+            }
+            return offset == payload.length;
+        } catch (IOException inaccessible) {
+            return false;
+        }
+    }
+
+    // 仅异常复用走此路径。私有目录不参与共享目录的旧版本清理；按 JVM 生命周期回收。
+    private Path extractPrivate(String target, byte[] payload) throws IOException {
+        Path dir;
+        try {
+            dir = Files.createTempDirectory(cacheDir, "agent-");
+        } catch (IOException readOnly) {
+            try {
+                dir = Files.createTempDirectory("netherway-agent-");
+            } catch (IOException failed) {
+                failed.addSuppressed(readOnly);
+                throw failed;
+            }
+        }
+        dir.toFile().deleteOnExit();
+        Path file = dir.resolve(target);
+        Files.write(file, payload, java.nio.file.StandardOpenOption.CREATE_NEW);
+        file.toFile().deleteOnExit();
+        ensureExecutable(file);
+        return file;
+    }
+
+    /** 只对本次新建的文件设权限，禁止修改复用文件或其链接目标。 */
+    private void ensureExecutable(Path file) throws IOException {
         if (platform.isWindows()) {
             return;
         }
         try {
-            Set<PosixFilePermission> perms = new HashSet<PosixFilePermission>(
-                    Files.getPosixFilePermissions(file));
-            perms.add(PosixFilePermission.OWNER_READ);
-            perms.add(PosixFilePermission.OWNER_EXECUTE);
-            Files.setPosixFilePermissions(file, perms);
-        } catch (IOException e) {
-            // 权限设置失败会在启动子进程时暴露出来，这里不打断流程
-        } catch (UnsupportedOperationException e) {
-            // 非 POSIX 文件系统，忽略
+            Files.setPosixFilePermissions(file, EnumSet.of(PosixFilePermission.OWNER_READ,
+                    PosixFilePermission.OWNER_WRITE, PosixFilePermission.OWNER_EXECUTE));
+        } catch (UnsupportedOperationException ignored) {
+            // 非 POSIX 文件系统按实际访问权限判断。
+        }
+        requireExecutable(file);
+    }
+
+    private void requireExecutable(Path file) throws IOException {
+        if (!platform.isWindows() && (!Files.isReadable(file) || !Files.isExecutable(file))) {
+            throw new IOException(L10n.tr("binary.notExecutable", file, System.getProperty("user.name")));
         }
     }
 }

@@ -2,6 +2,7 @@ package cn.ripplecraft.netherway.forge;
 
 import cn.ripplecraft.netherway.core.L10n;
 import cn.ripplecraft.netherway.core.MqttConnect;
+import cn.ripplecraft.netherway.core.RelayWarnings;
 import cn.ripplecraft.netherway.core.PreauthProtocol;
 import cn.ripplecraft.netherway.core.PreauthService;
 import net.minecraftforge.fml.relauncher.ReflectionHelper;
@@ -22,6 +23,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import net.minecraft.network.NetworkManager;
 import net.minecraft.network.NetworkSystem;
 import net.minecraft.server.MinecraftServer;
@@ -95,13 +97,16 @@ final class ConnectionSniffer {
         final boolean proxyProtocol;
         /** 内嵌会合点的回环端口；0 表示不启用，信令转发整条路径都不生效。 */
         final int rendezvousPort;
+        final BooleanSupplier canRelay;
+        final RelayWarnings warnings = new RelayWarnings();
         final ExecutorService worker;
 
-        Context(PreauthService preauth, boolean proxyProtocol, int rendezvousPort,
+        Context(PreauthService preauth, boolean proxyProtocol, int rendezvousPort, BooleanSupplier canRelay,
                 ExecutorService worker) {
             this.preauth = preauth;
             this.proxyProtocol = proxyProtocol;
             this.rendezvousPort = rendezvousPort;
+            this.canRelay = canRelay;
             this.worker = worker;
         }
     }
@@ -116,7 +121,7 @@ final class ConnectionSniffer {
      * @param rendezvousPort 内嵌会合点的回环端口；0 表示不启用
      */
     static void install(MinecraftServer server, PreauthService preauth, boolean proxyProtocol,
-                        int rendezvousPort) {
+                        int rendezvousPort, BooleanSupplier canRelay) {
         if (preauth == null && !proxyProtocol && rendezvousPort <= 0) {
             return;
         }
@@ -129,7 +134,7 @@ final class ConnectionSniffer {
                         return t;
                     }
                 });
-        final Context ctx = new Context(preauth, proxyProtocol, rendezvousPort, worker);
+        final Context ctx = new Context(preauth, proxyProtocol, rendezvousPort, canRelay, worker);
         try {
             NetworkSystem system = server.getNetworkSystem();
             List<?> endpoints = ReflectionHelper.getPrivateValue(
@@ -292,6 +297,11 @@ final class ConnectionSniffer {
                 if (mqtt.booleanValue()) {
                     mode = Mode.RELAY;
                     takeover(c);
+                    if (!ctx.canRelay.getAsBoolean()) {
+                        releasePending();
+                        c.close();
+                        return;
+                    }
                     connectRendezvous(c);
                     return;
                 }
@@ -325,11 +335,16 @@ final class ConnectionSniffer {
                 @Override
                 public void operationComplete(ChannelFuture f) {
                     if (!f.isSuccess()) {
-                        LOG.warn(L10n.tr("sniffer.rendezvousDialFailed",
-                                ctx.rendezvousPort, f.cause()));
+                        String warning = ctx.warnings.failed(ctx.rendezvousPort, f.cause(), System.nanoTime());
+                        if (warning != null) {
+                            LOG.warn(warning);
+                        }
                         releasePending();
                         front.close();
                         return;
+                    }
+                    if (ctx.warnings.recovered()) {
+                        LOG.info(L10n.tr("sniffer.relayRecovered", ctx.rendezvousPort));
                     }
                     upstream = f.channel();
                     ByteBuf head = pending;

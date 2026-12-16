@@ -3,7 +3,6 @@ package cn.ripplecraft.netherway.forge;
 import cn.ripplecraft.netherway.core.Credentials;
 import cn.ripplecraft.netherway.core.InviteCode;
 import cn.ripplecraft.netherway.core.L10n;
-import cn.ripplecraft.netherway.core.ShortCode;
 import net.minecraftforge.fml.common.FMLCommonHandler;
 import net.minecraftforge.fml.common.Mod;
 import net.minecraftforge.fml.common.SidedProxy;
@@ -47,9 +46,14 @@ public final class Netherway {
     public static CommonProxy proxy;
 
     private ModConfig config;
-    private ServerAgent serverAgent;
+    private volatile ServerAgent serverAgent;
     /** 短码用的第二个 serve（走默认公共 broker，见 ServerAgent 的参数覆盖构造器）。 */
     private ServerAgent shortCodeAgent;
+
+    private boolean canRelay() {
+        ServerAgent current = serverAgent;
+        return current != null && current.canRelay();
+    }
 
     @Mod.EventHandler
     public void preInit(FMLPreInitializationEvent event) {
@@ -87,7 +91,7 @@ public final class Netherway {
         int rendezvousPort = resolveRendezvousPort();
         ConnectionSniffer.install(FMLCommonHandler.instance().getMinecraftServerInstance(),
                 host == null ? null : new cn.ripplecraft.netherway.core.PreauthService(host),
-                !config.serveProxyProtocol().isEmpty(), rendezvousPort);
+                !config.serveProxyProtocol().isEmpty(), rendezvousPort, this::canRelay);
         if (!config.serverRunAgent()) {
             return;
         }
@@ -111,7 +115,6 @@ public final class Netherway {
         if (!shortCode.isEmpty()) {
             shortCodeAgent = ServerAgent.forShortCode(config, shortCode);
             shortCodeAgent.start(server.getFile("netherway").toPath(), port, 0);
-            LOG.info(L10n.tr("shortcode.enabled", ShortCode.PREFIX));
         }
     }
 
