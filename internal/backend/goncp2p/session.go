@@ -94,6 +94,89 @@ func establish(ctx context.Context, cfg runConfig, r role, logw io.Writer) (net.
 	return nconn, info, nil
 }
 
+// LAN discovery runs beside the STUN/MQTT path on both sides (gonc's own
+// -p2p-with-lan shape). It exists because the STUN path cannot see a shared
+// physical LAN when either host routes through a TUN interface (VPN/proxy
+// clients such as Meta, Tailscale exit nodes): easyp2p reports the STUN
+// socket's local address as the host's "LAN" address, which then is the
+// virtual interface — both peers may even report the same one — so the
+// route choice falls back to the public mapping and the "direct" path
+// detours through the proxy (issue #36: 523 ms RTT between two hosts on one
+// /24). Multicast discovery does not depend on that guess: beacons go out
+// on every multicast-capable interface, and the punch then binds the local
+// address the OS routes toward the address the peer answered from.
+//
+// The LAN path is purely additive. It never touches a NAT (so it does not
+// break the "punches are serialized" rule), and when it finds nobody the
+// public path is exactly what it was before.
+const (
+	// lanClientAttempt bounds one active discovery on the player side. The
+	// loop re-arms until the public path wins, so this only paces gonc's
+	// per-attempt log header.
+	lanClientAttempt = 2 * time.Minute
+	// lanServeCycle bounds one passive discovery on the serve side, the
+	// same routine re-arm as waitTimeout.
+	lanServeCycle = waitTimeout
+	// lanRetryDelay / lanRetryMax pace re-arming after a real failure
+	// (e.g. no multicast-capable interface inside a container), doubling
+	// up to the cap so a permanently broken LAN does not spin.
+	lanRetryDelay = 5 * time.Second
+	lanRetryMax   = 5 * time.Minute
+)
+
+// lanTransport maps the pinned network param onto gonc's LAN transport
+// preference ("" = TCP unless the peer asks for UDP). LAN discovery is
+// IPv4-only, so an IPv6 pin turns it off.
+func lanTransport(network string) (pref string, ok bool) {
+	switch network {
+	case "any", "tcp", "tcp4":
+		return "", true
+	case "udp", "udp4":
+		return "udp", true
+	}
+	return "", false
+}
+
+// establishLAN performs one LAN discovery + traversal + negotiation cycle.
+// The session key is used verbatim: discovery derives its own HMAC key and
+// beacon id from it, so beacons from other rooms on the same LAN (another
+// server, the short-code serve on this very host) are dropped unread, and
+// the negotiation is the same PSK mutual auth as the public path — reaching
+// a peer over the LAN grants nothing the public path would not.
+//
+// ctx must outlive the returned connection (gonc ties the negotiated
+// connection's keepalive to it), which is why the attempt window is gonc's
+// own timeout parameter rather than a deadline on ctx. idle reports that the
+// attempt ended because that window passed with nobody answering — the
+// routine re-arm, never worth a log line. It is judged by elapsed time
+// because gonc reports the expiry as a plain formatted error.
+func establishLAN(ctx context.Context, cfg runConfig, r role, window time.Duration, logw io.Writer) (conn net.Conn, info *easyp2p.P2PConnInfo, idle bool, err error) {
+	pref, _ := lanTransport(cfg.network)
+	start := time.Now()
+	if r == roleWait {
+		info, err = easyp2p.Easy_P2P_LAN_Passive(ctx, cfg.key, pref, window, logw)
+	} else {
+		info, err = easyp2p.Easy_P2P_LAN(ctx, cfg.key, pref, window, logw)
+	}
+	if err != nil {
+		return nil, nil, time.Since(start) >= window, err
+	}
+	nconn, err := negotiate(ctx, cfg.key, info, logw)
+	if err != nil {
+		_ = info.Conns[0].Close()
+		return nil, nil, false, err
+	}
+	return nconn, info, false, nil
+}
+
+// nextLANDelay doubles the LAN re-arm delay up to lanRetryMax.
+func nextLANDelay(d time.Duration) time.Duration {
+	if d *= 2; d > lanRetryMax {
+		return lanRetryMax
+	}
+	return d
+}
+
 // negotiate mirrors gonc's p2pSecureNegotiation for the cs=tls suite. The
 // PSK-derived ECDSA certificate plus VerifyPeerCertificateByPSK (wired
 // inside DoNegotiationContext when KeyType is PSK) gives mutual

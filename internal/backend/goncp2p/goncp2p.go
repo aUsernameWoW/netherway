@@ -17,6 +17,7 @@ package goncp2p
 import (
 	"context"
 	"io"
+	"net"
 	"os"
 	"slices"
 	"sort"
@@ -126,23 +127,102 @@ func (impl) Run(ctx context.Context, params map[string]string, opts backend.Opti
 	logw, closeLog := openLog(opts)
 	defer closeLog()
 
+	// Two paths race: the public one (MQTT hello + STUN punch) and, unless
+	// the network pin rules it out, LAN discovery (see establishLAN). The
+	// first established session wins and only the LOSER is canceled — gonc
+	// ties a negotiated connection's keepalive to the context it was
+	// negotiated under, so the winner's context must live as long as the
+	// session (it ends with Run, via these defers).
+	results := make(chan pathResult)
+	pubCtx, cancelPub := context.WithCancel(ctx)
+	defer cancelPub()
+	go publicPath(pubCtx, cfg, logw, opts.Diagf, results)
+	lanCtx, cancelLAN := context.WithCancel(ctx)
+	defer cancelLAN()
+	if _, ok := lanTransport(cfg.network); ok {
+		go lanPath(lanCtx, cfg, logw, opts.Diagf, results)
+	}
+
+	var won pathResult
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case won = <-results:
+	}
+	if won.lan {
+		cancelPub()
+		opts.Diagf("%s", i18n.T("goncp2p.establishedLAN",
+			won.info.PeerAddress, strings.Join(won.info.NetworksUsed, "+"), opts.BindPort))
+	} else {
+		cancelLAN()
+		opts.Diagf("%s", i18n.T("goncp2p.established",
+			won.info.PeerAddress, strings.Join(won.info.NetworksUsed, "+"), opts.BindPort))
+	}
+	return serveLocal(ctx, won.conn, opts)
+}
+
+// pathResult is one established session handed from a racing path to Run.
+type pathResult struct {
+	conn net.Conn
+	info *easyp2p.P2PConnInfo
+	lan  bool
+}
+
+// deliver hands r to Run, or closes it when this path already lost (Run
+// stops receiving after the first result and cancels the other path).
+func deliver(ctx context.Context, results chan<- pathResult, r pathResult) {
+	select {
+	case results <- r:
+	case <-ctx.Done():
+		_ = r.conn.Close()
+	}
+}
+
+// publicPath retries the public punch until it succeeds or ctx ends.
+func publicPath(ctx context.Context, cfg runConfig, logw io.Writer, diagf func(string, ...any), results chan<- pathResult) {
 	for {
 		conn, info, err := establish(ctx, cfg, roleHello, logw)
-		if err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			opts.Diagf("%s", i18n.T("goncp2p.retry", err, attemptRetryDelay))
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(attemptRetryDelay):
-			}
+		if err == nil {
+			deliver(ctx, results, pathResult{conn: conn, info: info})
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		diagf("%s", i18n.T("goncp2p.retry", err, attemptRetryDelay))
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(attemptRetryDelay):
+		}
+	}
+}
+
+// lanPath keeps LAN discovery armed until it finds the server or ctx ends.
+// A window with nobody answering is routine (the server is elsewhere) and
+// re-arms silently; only real failures are logged, with backoff.
+func lanPath(ctx context.Context, cfg runConfig, logw io.Writer, diagf func(string, ...any), results chan<- pathResult) {
+	delay := lanRetryDelay
+	for {
+		conn, info, idle, err := establishLAN(ctx, cfg, roleHello, lanClientAttempt, logw)
+		if err == nil {
+			deliver(ctx, results, pathResult{conn: conn, info: info, lan: true})
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if idle {
+			delay = lanRetryDelay
 			continue
 		}
-		opts.Diagf("%s", i18n.T("goncp2p.established",
-			info.PeerAddress, strings.Join(info.NetworksUsed, "+"), opts.BindPort))
-		return serveLocal(ctx, conn, opts)
+		diagf("%s", i18n.T("goncp2p.lanRetry", err, delay))
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+		delay = nextLANDelay(delay)
 	}
 }
 

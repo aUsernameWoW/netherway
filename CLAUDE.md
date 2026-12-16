@@ -197,12 +197,28 @@ core 与平台适配层不解释参数，无需改动。约束：**backend 实�
 
 ### gonc-p2p backend（2026-08-19 起，当前唯一的 backend）
 
-基于 gonc（threatexpert/gonc，MIT，go.mod 钉在 v2.6.9）：信令走 MQTT
+基于 gonc（threatexpert/gonc，MIT，go.mod 钉在 v2.6.15）：信令走 MQTT
 broker（`easyp2p` 包直接 import，绕开其沉重的 `apps` 包），打洞后
 TCP 走 TLS 1.3、UDP 走 DTLS+KCP（PSK 派生证书双向认证，镜像 gonc CLI 的
 cs=tls 路径），其上跑 smux——每条 MC 连接一个 stream，两端都是本项目的
 二进制，stream 层零自有协议。实现在 `internal/backend/goncp2p`（客户端
 `Run` = hello 侧；服务端 `Serve` = wait 侧，打洞串行、已建会话并发）。
+
+- **局域网发现与公网路径并行**（2026-12-16 起，issue #36）：easyp2p 把
+  STUN 套接字的本机地址当作「LAN 地址」上报，任一端开着 TUN（Meta/Clash、
+  Tailscale 出口等）时它就是虚拟网卡地址（两端甚至报出同一个
+  `28.0.0.1`），同一物理局域网的两台机器于是判为「不同网络」，「直连」
+  经代理出口绕一圈。所以两侧都额外跑 gonc 的组播局域网发现（镜像 CLI 的
+  `-p2p-with-lan`，`establishLAN`）：serve 常驻被动发现循环（`serveLAN`，
+  不依赖 broker、在就绪探测前就布防），客户端让它与公网打洞赛跑，先建成者
+  胜。**只取消输家**：gonc 把协商后连接的保活绑在协商时的 ctx 上，赢家的
+  ctx 必须活到会话结束；同理局域网一轮的窗口用 gonc 的 timeout 参数而非
+  带截止时间的 ctx，「无人应答」按耗时判定。局域网路径是纯增量：不碰 NAT
+  （不违反打洞串行），找不到人时公网路径与以前完全一样；`network` 钉成
+  IPv6 时不启用（发现仅 IPv4）。**gonc 的发现刻意不在同一台主机的两端之间
+  配对**，单机 CI 无法覆盖这条路径，改动它要跨主机实测（WSL ↔ Windows 即
+  可）。同机多个发现会话（主 serve + 短码 serve）共享组播端口依赖 gonc
+  ≥ 2.6.15。
 
 - **凭证不含任何服务器地址，会合点地址由客户端补**：broker 即会合点。
   `server.rendezvous`（默认开）下 ModConfig 给凭证注入 `brokers=origin`

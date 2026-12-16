@@ -200,6 +200,12 @@ tunnel 专有:
 	"serve.goncSession": {
 		"player session established (peer %s via %s)",
 		"玩家会话已建立（对端 %s，经 %s）"},
+	"serve.goncLanSession": {
+		"player session established over the LAN (peer %s via %s)",
+		"玩家会话已经局域网建立（对端 %s，经 %s）"},
+	"serve.goncLanRetry": {
+		"LAN discovery failed: %v; retrying in %v (players on this LAN can still connect over the internet path)",
+		"局域网发现失败: %v；%v 后重试（同一局域网的玩家仍可经公网路径连接）"},
 	"serve.goncSessionEnd": {
 		"player session ended (peer %s)",
 		"玩家会话结束（对端 %s）"},
@@ -333,6 +339,12 @@ tunnel 专有:
 	"goncp2p.established": {
 		"P2P session established with %s via %s; serving local port %d",
 		"已与 %s 经 %s 建立 P2P 会话；本地端口 %d 开始服务"},
+	"goncp2p.establishedLAN": {
+		"P2P session established with %s over the LAN via %s; serving local port %d",
+		"已与 %s 经局域网（%s）建立 P2P 会话；本地端口 %d 开始服务"},
+	"goncp2p.lanRetry": {
+		"LAN discovery attempt failed: %v; retrying in %v",
+		"局域网发现失败: %v；%v 后重试"},
 	"goncp2p.sessionLost": {
 		"tunnel session lost (peer or transport gone)",
 		"隧道会话已断开（对端或传输层消失）"},

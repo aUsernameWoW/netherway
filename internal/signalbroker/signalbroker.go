@@ -134,7 +134,7 @@ func Start(ctx context.Context, opts Options) (*Service, error) {
 	caps.ReceiveMaximum = 32
 	caps.MaximumInflight = 64
 	// easyp2p publishes QoS 1, never retained (verified against gonc
-	// v2.6.9 easyp2p/mqtt_signal.go: Publish(topic, qos=1, retained=false)),
+	// v2.6.15 easyp2p/mqtt_signal.go + mqtt_diagnostics.go: qos=1, retained=false),
 	// and subscribes exact topics only; features beyond that are switched
 	// off so a stray client cannot park state in the broker.
 	caps.RetainAvailable = 0

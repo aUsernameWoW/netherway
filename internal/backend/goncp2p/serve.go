@@ -104,6 +104,38 @@ func Serve(ctx context.Context, params map[string]string, mcPort int, opts Serve
 		ParamBrokers, listOrDefault(cfg.brokers), ParamSTUN, listOrDefault(cfg.stun)))
 	applyServerLists(cfg)
 
+	// startSession serves one established player session, whichever path
+	// produced it.
+	startSession := func(conn net.Conn, info *easyp2p.P2PConnInfo, lan bool) {
+		via := strings.Join(info.NetworksUsed, "+")
+		if lan {
+			diagf("%s", i18n.T("serve.goncLanSession", info.PeerAddress, via))
+		} else {
+			diagf("%s", i18n.T("serve.goncSession", info.PeerAddress, via))
+		}
+		var hdr []byte
+		if opts.ProxyProtocol != "" {
+			var err error
+			hdr, err = proxyHeader(opts.ProxyProtocol, info.PeerAddress, mcPort)
+			if err != nil {
+				warnf("%s", i18n.T("serve.goncProxyHeaderSkip", info.PeerAddress, err))
+				hdr = nil
+			}
+		}
+		go func() {
+			serveSession(ctx, conn, mcPort, hdr, logw)
+			diagf("%s", i18n.T("serve.goncSessionEnd", info.PeerAddress))
+		}()
+	}
+
+	// LAN discovery answers players on this host's LAN beside the public
+	// wait (see establishLAN). It needs no broker, so it is armed before the
+	// readiness probe: a LAN player can join even while the brokers are
+	// unreachable.
+	if _, ok := lanTransport(cfg.network); ok {
+		go serveLAN(ctx, cfg, logw, diagf, warnf, startSession)
+	}
+
 	// Readiness = a signaling broker answers. Probe until one does (or ctx
 	// ends), announce once, then arm the wait loop. Without this the wait
 	// would sit silently inside easyp2p's connect retries and the server
@@ -159,20 +191,47 @@ func Serve(ctx context.Context, params map[string]string, mcPort int, opts Serve
 			}
 			continue
 		}
-		diagf("%s", i18n.T("serve.goncSession",
-			info.PeerAddress, strings.Join(info.NetworksUsed, "+")))
-		var hdr []byte
-		if opts.ProxyProtocol != "" {
-			hdr, err = proxyHeader(opts.ProxyProtocol, info.PeerAddress, mcPort)
-			if err != nil {
-				warnf("%s", i18n.T("serve.goncProxyHeaderSkip", info.PeerAddress, err))
-				hdr = nil
-			}
+		startSession(conn, info, false)
+	}
+}
+
+// serveLAN keeps a passive LAN discovery armed for the life of the serve,
+// handing every session it establishes to start. Sessions are found one at
+// a time but served concurrently, like the public wait loop. A cycle with
+// no player is the routine re-arm; a real failure (no multicast-capable
+// interface in a container, a traversal blocked by a firewall) warns once
+// and then retries quietly with backoff, since it repeats identically and
+// the public path still serves those players.
+func serveLAN(ctx context.Context, cfg runConfig, logw io.Writer, diagf, warnf func(string, ...any),
+	start func(net.Conn, *easyp2p.P2PConnInfo, bool)) {
+	delay := lanRetryDelay
+	warned := false
+	for ctx.Err() == nil {
+		conn, info, idle, err := establishLAN(ctx, cfg, roleWait, lanServeCycle, logw)
+		if err == nil {
+			delay, warned = lanRetryDelay, false
+			start(conn, info, true)
+			continue
 		}
-		go func() {
-			serveSession(ctx, conn, mcPort, hdr, logw)
-			diagf("%s", i18n.T("serve.goncSessionEnd", info.PeerAddress))
-		}()
+		if ctx.Err() != nil {
+			return
+		}
+		if idle {
+			delay, warned = lanRetryDelay, false
+			continue
+		}
+		if !warned {
+			warnf("%s", i18n.T("serve.goncLanRetry", err, delay))
+			warned = true
+		} else {
+			diagf("%s", i18n.T("serve.goncLanRetry", err, delay))
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+		delay = nextLANDelay(delay)
 	}
 }
 
