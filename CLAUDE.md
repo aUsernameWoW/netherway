@@ -197,13 +197,18 @@ core 与平台适配层不解释参数，无需改动。约束：**backend 实�
 
 ### gonc-p2p backend（2026-08-19 起，当前唯一的 backend）
 
-基于 gonc（threatexpert/gonc，MIT，go.mod 钉在 v2.6.9）：信令走 MQTT
+基于 gonc（threatexpert/gonc，MIT，go.mod 钉在 v2.6.15，网卡名绑定需要新版 gonc）：信令走 MQTT
 broker（`easyp2p` 包直接 import，绕开其沉重的 `apps` 包），打洞后
 TCP 走 TLS 1.3、UDP 走 DTLS+KCP（PSK 派生证书双向认证，镜像 gonc CLI 的
 cs=tls 路径），其上跑 smux——每条 MC 连接一个 stream，两端都是本项目的
 二进制，stream 层零自有协议。实现在 `internal/backend/goncp2p`（客户端
 `Run` = hello 侧；服务端 `Serve` = wait 侧，打洞串行、已建会话并发）。
 
+- **本机网卡选择**：默认走系统路由。`AgentProcess.applyEnvironment` 把 JVM
+  属性 `netherway.p2pInterface` 传为 `NETHERWAY_P2P_INTERFACE`（升级、预热、
+  内置 serve 共用）。只接受本机选择，绝不从凭证取值；`LocalInterface` 校验后
+  经 `EasyP2PMPOptions.Bind` 同时约束公网 STUN 和打洞数据连接，NAT 遥测跟随，
+  MQTT 信令不绑。显式选择物理网卡可能绕过 VPN，不能自动替用户开启。
 - **凭证不含任何服务器地址，会合点地址由客户端补**：broker 即会合点。
   `server.rendezvous`（默认开）下 ModConfig 给凭证注入 `brokers=origin`
   （服主已显式写 `brokers` 则不动），`origin` 是占位符：客户端
@@ -445,6 +450,14 @@ Ping，用游戏自己的握手判断隧道是否真的可用——顺带确认�
 而不只是端口被监听着。这也是「backend 不得自带中转兜底」的原因：有兜底
 时探测永远成功。
 
+`READY` 表示可达，不保证值得自动切换。`Timings.allowAutoRoute` 对普通地址检查
+`-Dnetherway.autoSwitch=false` 和 `-Dnetherway.maxAutoRttMs`（默认 250，非正数只关上限）。
+`AutoRoute` 在后台并行比较本机原入口和回环隧道的 Minecraft 状态请求，最多两轮共 1.8 秒，
+直连最慢值须比原入口最快值至少低 10ms 且低 20%；未知、超时、差距不足均保留原线路。
+结果随 READY 实例和入口，3 秒内复用，三份 `WarmupEntryRouter` 只读 30 秒内的批准，
+过期回到原入口，进服复用预热时可重测。冷启动、预热复用和 GAVE_UP 救援都需通过；
+不要在游戏线程或 transition、roomsLock 中测速。邀请、短码和手动独立直连不受限。
+
 ### Java core 的分层
 
 `mod/core` 里**没有任何 Minecraft 类型**。碰游戏 API 的只剩三件事——收发自定义
@@ -515,11 +528,11 @@ frp 时代留下的缓存文件会永远占着串行打洞的槽位。
   预热端口」识别（`ClientEvents.warmupMatch`），
   调 `adoptDirectConnection` 把状态机置为 UPGRADED——随后服务端照常下发的凭证
   命中重复分支并回执成功，零新协议。
-- **中转进服**：既有升级流程，但 `runUpgrade` 先查预热隧道，就绪则直接复用
-  （`reuseWarmTunnel`），不再对同一房间起第二个 agent；若玩家在预热 READY 前
-  已进入服务器，READY 后仍立即切换——包括升级已 GAVE_UP 之后：预热 READY
+- **中转进服**：既有升级流程，但 `runUpgrade` 先查预热隧道，就绪且比速通过则复用
+  （`reuseWarmTunnel`），慢预热则允许另试一次冷启动；若玩家在预热 READY 前
+  已进入服务器，READY 且符合自动路由条件后仍立即切换——包括升级已 GAVE_UP 之后：预热 READY
   会回调 `rescueFromWarmTunnel`（`WarmupController.ReadyObserver`），只要
-  `activeKey` 匹配就从 GAVE_UP 就地切换（`client.redirectOnWarmReady`，默认
+  `activeKey` 匹配且比速通过就从 GAVE_UP 就地切换（`client.redirectOnWarmReady`，默认
   开）。打洞互斥保证该回调必然晚于同轮 giveUp 的状态提交，单触发点无竞态；
   每房间每会话最多自动切换 2 次，计数跨 shutdown 存活以免隧道不稳时反复
   打断玩家（典型时序 2026-08-16 CI 实测：升级 15 秒超时先败，让路的预热

@@ -59,6 +59,11 @@ public interface ClientBridge {
      */
     ServerCandidates.Address currentServerAddress();
 
+    /** 仅在后台线程使用，目标来自本机入口和本地 agent。 */
+    default AutoRoute.Probe routeProbe() {
+        return AutoRoute.MINECRAFT;
+    }
+
     void info(String message);
 
     void warn(String message, Throwable error);

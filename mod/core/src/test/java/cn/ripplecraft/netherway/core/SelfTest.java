@@ -67,6 +67,8 @@ public final class SelfTest {
         testAdoptDirectConnection();
         testUpgradeReusesWarmTunnel();
         testWarmupListenerLifecycle();
+        testCompareRoutes();
+        testDirectRoutePolicy();
         testWarmReadyRescuesGaveUp();
         testWarmRescueCapAcrossSessions();
         testUnsupportedBackendEviction();
@@ -1040,6 +1042,14 @@ public final class SelfTest {
 
     /** 记录调用的假 bridge，避免测试触碰真实游戏。竞态测试会匿名子类化它加闩锁。 */
     private static class FakeBridge implements ClientBridge {
+        volatile long originMs = 90;
+        volatile long directMs = 24;
+
+        @Override
+        public AutoRoute.Probe routeProbe() {
+            return (host, port, tunnel) -> tunnel == 0 ? originMs : directMs;
+        }
+
         final List<String> logs = new ArrayList<String>();
         final List<String> connects = new ArrayList<String>();
         final List<byte[]> reports = new ArrayList<byte[]>();
@@ -1485,6 +1495,91 @@ public final class SelfTest {
         check("预热关闭通知平台层撤销入口", lifecycle.contains("closed:25595"));
     }
 
+    private static void testCompareRoutes() throws Exception {
+        Credentials cred = sampleCredAt("compare", "k");
+        String json = "{\"event\":\"ready\",\"port\":25595,\"rttMs\":17}";
+        for (long[] pair : new long[][] {{20,150}, {20,17}, {0,17}, {90,0}, {600,300}, {200,170}}) {
+            AgentEvent candidate = AgentEvent.parse(json);
+            check("不切换 " + pair[0] + "ms → " + pair[1] + "ms",
+                    !candidate.route.check(cred, candidate, (h,p,d) -> d == 0 ? pair[0] : pair[1], null));
+        }
+        AgentEvent jitter = AgentEvent.parse(json);
+        java.util.concurrent.atomic.AtomicInteger rounds = new java.util.concurrent.atomic.AtomicInteger();
+        check("第二轮变慢时不切换", !jitter.route.check(cred, jitter,
+                (h,p,d) -> d == 0 ? 90 : rounds.incrementAndGet() == 1 ? 17 : 150, null));
+        AgentEvent good = AgentEvent.parse(json);
+        check("明显更快时批准，且仅用于对应入口", good.route.check(cred, good,
+                (h,p,d) -> d == 0 ? 90 : 17, null) && good.route.approved(cred)
+                && !good.route.approved(cred.withOrigin("other.example.com", 25565)));
+        String old = System.getProperty("netherway.autoSwitch");
+        try {
+            System.setProperty("netherway.autoSwitch", "false");
+            check("锁定原地址时禁用覆盖和救援，短码除外", !good.route.approved(cred)
+                    && !Timings.allowAutoRoute(cred, good)
+                    && good.route.approved(InviteCode.decode("nw-example-room")));
+        } finally {
+            if (old == null) System.clearProperty("netherway.autoSwitch");
+            else System.setProperty("netherway.autoSwitch", old);
+        }
+        Path tmp = Files.createTempDirectory("netherway-compare");
+        FakeBridge bridge = new FakeBridge(tmp);
+        bridge.originMs = 20;
+        bridge.directMs = 150;
+        WarmupController warm = new WarmupController(bridge, new CredentialCache(tmp.resolve("credentials")),
+                Timings.defaults(), null, 0, null);
+        warm.injectReadyForTest(cred, AgentEvent.parse(json));
+        UpgradeController ctrl = new UpgradeController(bridge, Timings.defaults(), null, warm);
+        check("旧预热标记17ms，现测150ms时不抢20ms原线路", ctrl.onCredentials(cred)
+                && bridge.settled.await(5, TimeUnit.SECONDS) && bridge.connects.isEmpty()
+                && ctrl.state() == UpgradeController.State.GAVE_UP);
+        ctrl.shutdown();
+        warm.shutdown();
+    }
+
+    private static void testDirectRoutePolicy() throws Exception {
+        Credentials cred = sampleCredAt("room-route", "k");
+        AgentEvent slow = AgentEvent.parse("{\"event\":\"ready\",\"port\":59942,\"rttMs\":358}");
+        AgentEvent fast = AgentEvent.parse("{\"event\":\"ready\",\"port\":25595,\"rttMs\":17}");
+        check("仅自动路由避开慢线", !Timings.allowAutoRoute(cred, slow)
+                && Timings.allowAutoRoute(cred, fast));
+        check("未知延迟保留原入口", !Timings.allowAutoRoute(cred,
+                AgentEvent.parse("{\"event\":\"ready\",\"port\":25595}")));
+        check("短码没有原线路，慢线仍可用", Timings.allowAutoRoute(
+                InviteCode.decode("nw-example-room"), slow));
+        String rtt = System.getProperty("netherway.maxAutoRttMs");
+        String device = System.getProperty("netherway.p2pInterface");
+        try {
+            System.setProperty("netherway.maxAutoRttMs", "0");
+            check("关闭自动切换上限", Timings.allowAutoRoute(cred, slow));
+            System.setProperty("netherway.maxAutoRttMs", "17");
+            check("恰好达到上限仍可切换", Timings.allowAutoRoute(cred, fast));
+            System.setProperty("netherway.p2pInterface", "  Wi-Fi 2  ");
+            ProcessBuilder pb = new ProcessBuilder("unused");
+            AgentProcess.applyEnvironment(pb);
+            check("本地网卡设置传递给子进程，保留名称中的空格",
+                    "Wi-Fi 2".equals(pb.environment().get("NETHERWAY_P2P_INTERFACE")));
+        } finally {
+            if (rtt == null) System.clearProperty("netherway.maxAutoRttMs");
+            else System.setProperty("netherway.maxAutoRttMs", rtt);
+            if (device == null) System.clearProperty("netherway.p2pInterface");
+            else System.setProperty("netherway.p2pInterface", device);
+        }
+
+        Path tmp = Files.createTempDirectory("netherway-slow-warm");
+        FakeBridge bridge = new FakeBridge(tmp);
+        WarmupController warmup = new WarmupController(bridge,
+                new CredentialCache(tmp.resolve("credentials")), Timings.defaults(), null, 0, null);
+        warmup.injectReadyForTest(cred, slow);
+        UpgradeController c = new UpgradeController(bridge, Timings.defaults(), null, warmup);
+        check("已有慢预热时尝试冷启动而非复用", c.onCredentials(cred)
+                && bridge.settled.await(5, TimeUnit.SECONDS) && bridge.connects.isEmpty());
+        warmup.injectReadyForTest(cred, fast);
+        check("慢线不占救援机会，后到的 17ms 线路切换一次",
+                bridge.connects.size() == 1 && bridge.connects.contains("127.0.0.1:25595"));
+        c.shutdown();
+        warmup.shutdown();
+    }
+
     /**
      * 中转游玩中的救援：升级已 GAVE_UP 后预热才 READY 的话应就地切换
      * （2026-08-16 CI 实测：升级冷启动 15 秒超时先败，让路的预热随后
@@ -1516,6 +1611,21 @@ public final class SelfTest {
         check("非 READY 事件不触发切换", bridge.connects.isEmpty()
                 && c.state() == UpgradeController.State.GAVE_UP);
 
+        // 实测同一房间的两个出口：先到的慢隧道不能抢走稍后到达的快隧道。
+        AgentEvent slow = AgentEvent.parse(
+                "{\"event\":\"ready\",\"port\":59942,\"rttMs\":358,\"elapsedMs\":22630}");
+        warmup.injectReadyForTest(cred, slow);
+        check("358ms 的救援隧道不打断当前连接", bridge.connects.isEmpty()
+                && c.state() == UpgradeController.State.GAVE_UP);
+
+        AgentEvent worse = AgentEvent.parse("{\"event\":\"ready\",\"port\":25594,\"rttMs\":150}");
+        bridge.originMs = 20;
+        bridge.directMs = 150;
+        warmup.injectReadyForTest(cred, worse);
+        bridge.originMs = 90;
+        bridge.directMs = 24;
+        check("FRP 20ms 时不因低于上限的 150ms 预热断线", bridge.connects.isEmpty()
+                && c.state() == UpgradeController.State.GAVE_UP);
         // 本房间的预热此刻才打通：应就地切换，不等玩家断开重连
         AgentEvent ready = AgentEvent.parse(
                 "{\"event\":\"ready\",\"port\":25597,\"rttMs\":24,\"elapsedMs\":5030}");

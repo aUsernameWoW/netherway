@@ -161,6 +161,7 @@ func Serve(ctx context.Context, params map[string]string, mcPort int, opts Serve
 		}
 		diagf("%s", i18n.T("serve.goncSession",
 			info.PeerAddress, strings.Join(info.NetworksUsed, "+")))
+		logDataInterface(info, diagf)
 		var hdr []byte
 		if opts.ProxyProtocol != "" {
 			hdr, err = proxyHeader(opts.ProxyProtocol, info.PeerAddress, mcPort)

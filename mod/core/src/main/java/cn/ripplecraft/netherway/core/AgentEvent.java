@@ -34,6 +34,8 @@ public final class AgentEvent {
         UNKNOWN
     }
 
+    // 绑定到这一次 READY，端口复用或重新打洞时不继承旧测速。
+    public final AutoRoute route = new AutoRoute();
     private final Type type;
     private final int port;
     private final long elapsedMs;

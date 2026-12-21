@@ -65,7 +65,13 @@ func (p natProbe) run(ctx context.Context, diagf func(format string, args ...any
 	started := time.Now()
 	// easyp2p's own progress lines are dropped: the backend already logs
 	// the punch-time STUN round to the tunnel log, this would duplicate it.
-	addrs, _, err := easyp2p.DetectNATAddressInfoContext(ctx, natProbeNetworks, "", nil, io.Discard)
+	device, err := goncp2p.LocalInterface()
+	if err != nil {
+		// Run reports the configuration error. Never probe the default
+		// route when a requested interface is unavailable.
+		return ""
+	}
+	addrs, _, err := easyp2p.DetectNATAddressInfoContext(ctx, natProbeNetworks, device, nil, io.Discard)
 	network, natType, ok := pickNatType(addrs)
 	if !ok {
 		diagf("%s", i18n.T("nat.probeFailed", len(addrs), p.servers, err))

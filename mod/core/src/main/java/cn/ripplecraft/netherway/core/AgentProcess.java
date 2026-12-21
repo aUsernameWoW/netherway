@@ -121,9 +121,18 @@ public final class AgentProcess implements Closeable {
         }
         // 不合并 stderr：stdout 是 JSON 状态流，掺进日志就没法解析了
         pb.redirectErrorStream(false);
-        applyLanguage(pb);
+        applyEnvironment(pb);
 
         return new AgentProcess(pb.start(), listener);
+    }
+
+    /** 网卡由本机启动参数选择，不接受凭证下发，也不改系统路由。 */
+    public static void applyEnvironment(ProcessBuilder pb) {
+        applyLanguage(pb);
+        String device = System.getProperty("netherway.p2pInterface", "").trim();
+        if (!device.isEmpty()) {
+            pb.environment().put("NETHERWAY_P2P_INTERFACE", device);
+        }
     }
 
     /** agent 的诊断输出语言跟随 mod（Go 侧 internal/i18n 读同一个环境变量）。 */

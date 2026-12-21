@@ -11,6 +11,22 @@ package cn.ripplecraft.netherway.core;
  */
 public final class Timings {
 
+    // 只限制自动切换；玩家手动选直连、仅有直连入口的邀请/短码不受影响。
+    private static final long DEFAULT_MAX_AUTO_RTT_MS = 250L;
+
+    public static boolean allowAutoRoute(Credentials cred, AgentEvent ready) {
+        return InviteCode.isInviteOrigin(cred) || (autoSwitch() && withinLimit(ready.rttMs()));
+    }
+
+    static boolean autoSwitch() {
+        return Boolean.parseBoolean(System.getProperty("netherway.autoSwitch", "true"));
+    }
+
+    static boolean withinLimit(long ms) {
+        long limit = Long.getLong("netherway.maxAutoRttMs", DEFAULT_MAX_AUTO_RTT_MS);
+        return ms > 0 && (limit <= 0 || ms <= limit);
+    }
+
     private static final long DEFAULT_PUNCH_TIMEOUT_MS = 15_000L;
     private static final long DEFAULT_PROBE_INTERVAL_MS = 250L;
     private static final long DEFAULT_PROBE_TIMEOUT_MS = 2_000L;

@@ -179,11 +179,19 @@ After installing the Netherway build for the client's platform, no client config
 
 At startup, the client fetches credentials from all candidates in the multiplayer server list concurrently. NAT traversal itself is performed serially for each successful service so that simultaneous attempts do not interfere with mappings on the same NAT. Established tunnels can remain active at the same time.
 
-By default, once warm-up succeeds, selecting the original multiplayer entry connects through the local P2P tunnel. Its real address is never replaced in `servers.dat`, so it remains available on the next launch, after a prefetch failure, or after removing the mod. If the player joins before warm-up finishes, Netherway switches the active connection as soon as the tunnel becomes ready. Failures retry with per-service backoff without affecting other services.
+By default, once warm-up succeeds, selecting the original multiplayer entry connects through the local P2P tunnel. Its real address is never replaced in `servers.dat`, so it remains available on the next launch, after a prefetch failure, or after removing the mod. If the player joins before warm-up finishes, Netherway switches the active connection when the tunnel is ready and meets the latency policy below. Failures retry with per-service backoff without affecting other services.
 
 Set `client.replaceServerEntries` to `false` to keep separate `[P2P直连] <room> (<endpoint>)` entries visible alongside the original entries.
 
 A server-list entry starting with `nw1-` is treated as an invite code and one starting with `nw-` as a short code (see above); nothing else needs to be configured.
+
+### High latency and virtual adapters
+
+To keep a regular address such as an FRP endpoint, add `-Dnetherway.autoSwitch=false` to your client JVM arguments and restart. This disables both list overrides and automatic reconnects for regular addresses. Invites, short codes and explicitly selected separate direct entries still work. Background warm-up may still run.
+
+By default, the client sends identical Minecraft status requests over the original address and the local tunnel. Across two rounds the slowest direct response must beat the fastest original response by at least **10 ms and 20%** and meet the **250 ms** direct ceiling. Missing or timed-out measurements keep the original route. List approvals expire after 30 seconds; a fresh check may run after login. There is no continuous monitoring. Look for “Route check” in the game log. `-Dnetherway.maxAutoRttMs=300` adjusts the ceiling; `0` disables only the ceiling, not the comparison.
+
+System routing is the default. Look for “Local P2P data interface” in the game log. To pin public traversal, STUN and the resulting data connection to a specific adapter, set `-Dnetherway.p2pInterface=WLAN` (replace `WLAN` with the adapter name) or the environment variable `NETHERWAY_P2P_INTERFACE` and restart. Client and server settings are independent; the JVM argument takes precedence. An invalid adapter causes an error, not a silent fallback. Signaling and system routes are unchanged. **Pinning a physical adapter may bypass a VPN and expose your public IP to peers and STUN servers.**
 
 ## Known limitations
 

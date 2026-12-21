@@ -74,8 +74,14 @@ func establish(ctx context.Context, cfg runConfig, r role, logw io.Writer) (net.
 	}
 	defer signal.Close()
 
+	// Only the public data path (including STUN) is pinned. MQTT may
+	// need a different route, notably the server's loopback broker.
+	if cfg.device != "" {
+		log.New(logw, "", log.LstdFlags).Print(i18n.T("goncp2p.bindInterface", cfg.device))
+	}
 	info, err := easyp2p.Easy_P2P_MPWithOptions(ctx, cfg.network, cfg.key+salt,
 		easyp2p.EasyP2PMPOptions{
+			Bind:      cfg.device,
 			LogWriter: logw,
 			Signal:    signal,
 			// RelayConn stays nil on purpose: the backend contract forbids
@@ -222,4 +228,23 @@ func pipe(a, b net.Conn) {
 	_ = a.Close()
 	_ = b.Close()
 	<-done
+}
+
+// logDataInterface reports the adapter of the established data socket, not the broker.
+func logDataInterface(info *easyp2p.P2PConnInfo, diagf func(string, ...any)) {
+	host, _, err := net.SplitHostPort(info.Conns[0].LocalAddr().String())
+	ip := net.ParseIP(host)
+	if err != nil || ip == nil || ip.IsUnspecified() {
+		return
+	}
+	nics, _ := net.Interfaces()
+	for _, nic := range nics {
+		addrs, _ := nic.Addrs()
+		for _, addr := range addrs {
+			if network, ok := addr.(*net.IPNet); ok && ip.Equal(network.IP) {
+				diagf("%s", i18n.T("goncp2p.dataInterface", nic.Name))
+				return
+			}
+		}
+	}
 }

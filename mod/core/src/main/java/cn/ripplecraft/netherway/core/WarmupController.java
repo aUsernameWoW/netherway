@@ -543,6 +543,8 @@ public final class WarmupController {
                 bridge.info(L10n.tr("warmup.ready",
                         cred.room(), outcome.port(), outcome.rttMs()));
                 if (listener != null) {
+                    outcome.route.check(room.cred, outcome, bridge.routeProbe(), bridge);
+                    if (readyEvent(room.cred.dedupKey()) != outcome) return false;
                     listener.onTunnelReady(room.cred, outcome);
                 }
                 notifyReadyObserver(room.cred, outcome);

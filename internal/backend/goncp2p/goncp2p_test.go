@@ -357,3 +357,33 @@ func TestSessionLoss(t *testing.T) {
 		t.Fatalf("unexpected error text: %v", err)
 	}
 }
+
+func TestLocalInterfaceIsLocalOnly(t *testing.T) {
+	params := map[string]string{ParamSessionKey: "k", "NETHERWAY_P2P_INTERFACE": "fake", "bind": "fake"}
+	t.Setenv("NETHERWAY_P2P_INTERFACE", "")
+	if cfg, err := parseParams(params); err != nil || cfg.device != "" {
+		t.Fatalf("credentials changed interface: %q, %v", cfg.device, err)
+	}
+	nics, err := net.Interfaces()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, nic := range nics {
+		if nic.Flags&net.FlagUp == 0 || nic.Flags&net.FlagLoopback != 0 || strings.Contains(nic.Name, ":") {
+			continue
+		}
+		t.Setenv("NETHERWAY_P2P_INTERFACE", " "+nic.Name+" ")
+		if cfg, err := parseParams(params); err != nil || cfg.device != nic.Name {
+			t.Fatalf("local interface = %q, %v; want %q", cfg.device, err, nic.Name)
+		}
+		return
+	}
+	t.Skip("no active non-loopback adapter")
+}
+
+func TestInvalidLocalInterface(t *testing.T) {
+	t.Setenv("NETHERWAY_P2P_INTERFACE", "netherway-missing-interface")
+	if _, err := parseParams(map[string]string{ParamSessionKey: "k"}); err == nil {
+		t.Fatal("invalid local interface silently fell back to system routing")
+	}
+}
