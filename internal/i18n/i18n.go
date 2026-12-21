@@ -315,6 +315,15 @@ tunnel 专有:
 	"goncp2p.originUnresolved": {
 		"parameter %s still contains the %q placeholder: the client mod replaces it with the Minecraft entry the credential came from, and serve -rendezvous with its embedded broker; it must not reach the backend unresolved",
 		"参数 %s 仍含占位符 %q：客户端 mod 应把它换成凭证来源的 Minecraft 入口，serve -rendezvous 应换成内嵌 broker；未解析的占位符不能进 backend"},
+	"goncp2p.invalidInterface": {
+		"P2P network interface %q is missing, down, or invalid; check NETHERWAY_P2P_INTERFACE",
+		"P2P 网卡 %q 不存在、未启用或无效，请检查 NETHERWAY_P2P_INTERFACE"},
+	"goncp2p.dataInterface": {
+		"Local P2P data interface: %q",
+		"P2P 数据连接本地网卡：%q"},
+	"goncp2p.bindInterface": {
+		"Binding public P2P traversal and STUN to network interface %q",
+		"公网打洞与 STUN 指定使用网卡 %q"},
 	"goncp2p.effective": {
 		"effective parameters: %s=%s %s=%s %s=%s %s=%s",
 		"生效参数: %s=%s %s=%s %s=%s %s=%s"},

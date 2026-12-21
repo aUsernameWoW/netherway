@@ -118,7 +118,7 @@ public final class ServerAgentHost {
             pb.directory(cacheDir.toFile());
             // serve 没有 stdout 上的 JSON 契约，合并两个流一起转进服务端日志
             pb.redirectErrorStream(true);
-            cn.ripplecraft.netherway.core.AgentProcess.applyLanguage(pb);
+            cn.ripplecraft.netherway.core.AgentProcess.applyEnvironment(pb);
             final Process proc = pb.start();
             process = proc;
 

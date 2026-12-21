@@ -333,7 +333,7 @@ public final class ModConfigSelfTest {
                 "0123456789abcdef0123456789abcdef", "room",
                 "tcp://broker.example.com:1883", null, null, 0));
         Credentials cred = InviteCode.decode(invite);
-        AgentEvent ready = AgentEvent.parse("{\"event\":\"ready\",\"port\":25598}");
+        AgentEvent ready = AgentEvent.parse("{\"event\":\"ready\",\"port\":25598,\"rttMs\":358}");
         check(router.resolve(invite) == null, "邀请码条目未就绪时不路由");
         router.onTunnelReady(cred, ready);
         WarmupEntryRouter.Route route = router.resolve("  " + invite + " ");
@@ -353,6 +353,14 @@ public final class ModConfigSelfTest {
 
         check(router.resolve("play.example.com") == null,
                 "STARTING/未就绪时必须保留真实入口");
+        router.onTunnelReady(cred, AgentEvent.parse(
+                "{\"event\":\"ready\",\"port\":59942,\"rttMs\":358}"));
+        check(router.resolve("play.example.com") == null, "慢预热不覆盖真实服务器入口");
+        ready.route.check(cred, ready, (host, port, tunnel) -> tunnel == 0 ? 20 : 150, null);
+        router.onTunnelReady(cred, ready);
+        check(router.resolve("play.example.com") == null, "150ms 直连不能覆盖 20ms 原入口");
+        ready = AgentEvent.parse("{\"event\":\"ready\",\"port\":25595,\"rttMs\":31}");
+        ready.route.check(cred, ready, (host, port, tunnel) -> tunnel == 0 ? 80 : 31, null);
         router.onTunnelReady(cred, ready);
         WarmupEntryRouter.Route route = router.resolve("PLAY.EXAMPLE.COM:25565");
         check(route != null && route.port == 25595,

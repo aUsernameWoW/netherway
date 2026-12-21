@@ -233,6 +233,11 @@ public final class UpgradeController {
         // 预热隧道已就绪时直接复用：对同一房间再起一个 agent 纯属浪费，
         // 日志里还会出现两套打洞记录。预热还在打洞或已失败则走既有流程
         // （下发的凭证可能比缓存新，比如 secret 轮换过）。
+        if (!Timings.autoSwitch() && !InviteCode.isInviteOrigin(cred)) {
+            giveUp(null, cred, L10n.tr("upgrade.locked"), gen,
+                    QualitySummary.FailureStage.PROBE, QualitySummary.FailureCode.OTHER);
+            return;
+        }
         if (reuseWarmTunnel(cred, gen)) {
             return;
         }
@@ -351,7 +356,18 @@ public final class UpgradeController {
                 return;
             }
 
-            // 到这里隧道已经通过 Minecraft 握手验证过，切换是安全的
+            // 握手通过只代表可达。先保留玩家当前连接，释放打洞门闩后，
+            // 同房间后续的低延迟预热仍能从 GAVE_UP 救援。
+            if (!Timings.allowAutoRoute(cred, outcome)) {
+                giveUp(proc, cred, L10n.tr("upgrade.highRtt", outcome.rttMs()), gen,
+                        QualitySummary.FailureStage.PROBE, QualitySummary.FailureCode.OTHER);
+                return;
+            }
+            if (!outcome.route.check(cred, outcome, bridge.routeProbe(), bridge) || !proc.isAlive()) {
+                giveUp(proc, cred, L10n.tr("upgrade.keepOrigin"), gen,
+                        QualitySummary.FailureStage.PROBE, QualitySummary.FailureCode.OTHER);
+                return;
+            }
             final int port = outcome.port();
             long rtt = outcome.rttMs();
             if (!markUpgraded(outcome, gen, QualitySummary.Source.COLD_AGENT)) {
@@ -430,17 +446,22 @@ public final class UpgradeController {
     /**
      * 复用已就绪的预热隧道，成功返回 true。
      *
-     * <p>隧道健康只由「进程还活着」担保（会话死亡即 agent 退出）；
-     * 极端情况下切换会失败，玩家重连一次即可回到既有流程——
-     * 这与点击直连条目失败的体验一致，不为它增加一套探测。
+     * <p>旧预热的建连延迟不能代表当前线路。后台比速后，再确认同一隧道仍然存活。
      */
     private boolean reuseWarmTunnel(Credentials cred, long gen) {
         if (warmup == null) {
             return false;
         }
         AgentEvent readyEv = warmup.readyEvent(cred.dedupKey());
-        if (readyEv == null) {
+        // 不复用慢预热；给串行冷启动一次选到其它出口的机会。
+        if (readyEv == null || !Timings.allowAutoRoute(cred, readyEv)) {
             return false;
+        }
+        if (!readyEv.route.check(cred, readyEv, bridge.routeProbe(), bridge)
+                || warmup.readyEvent(cred.dedupKey()) != readyEv) {
+            giveUp(null, cred, L10n.tr("upgrade.keepOrigin"), gen,
+                    QualitySummary.FailureStage.PROBE, QualitySummary.FailureCode.OTHER);
+            return true;
         }
         telemetryBackend = QualitySummary.Backend.fromBackendId(cred.backendId());
         rememberNat(readyEv);
@@ -479,8 +500,7 @@ public final class UpgradeController {
      * {@link #shutdown()} 清空，恰好同时证明「玩家还连着」且「连的正是
      * 这个房间的服务器」。IDLE（没收到过凭证）无从校验目标，不救；
      * 采用已就绪隧道零打洞成本，与 GAVE_UP「别反复折腾玩家网络」的
-     * 本意不冲突。排队到切换执行之间隧道死掉的话，后果与玩家点直连
-     * 条目失败一致（回菜单重连一次），不为它加一套探测。
+     * 本意不冲突。比速在锁外进行，提交前核对会话代次和预热隧道。
      */
     void rescueFromWarmTunnel(Credentials cred, AgentEvent ready) {
         if (!redirectOnWarmReady || cred == null || ready == null
@@ -490,6 +510,17 @@ public final class UpgradeController {
         final long gen;
         synchronized (transition) {
             if (state.get() != State.GAVE_UP || !cred.dedupKey().equals(activeKey)) {
+                return;
+            }
+            gen = epoch;
+        }
+        if (!ready.route.check(cred, ready, bridge.routeProbe(), bridge)
+                || (warmup != null && warmup.readyEvent(cred.dedupKey()) != ready)) {
+            bridge.info(L10n.tr("upgrade.keepOrigin"));
+            return;
+        }
+        synchronized (transition) {
+            if (epoch != gen || state.get() != State.GAVE_UP || !cred.dedupKey().equals(activeKey)) {
                 return;
             }
             Integer used = warmRescueCounts.get(cred.dedupKey());
@@ -509,7 +540,6 @@ public final class UpgradeController {
             telemetryBackend = QualitySummary.Backend.fromBackendId(cred.backendId());
             redirectScheduled = true;
             state.set(State.UPGRADED);
-            gen = epoch;
         }
         rememberNat(ready);
         bridge.info(L10n.tr("upgrade.rescueSwitch", cred.room(), ready.port()));
@@ -851,6 +881,15 @@ public final class UpgradeController {
     private void runRedirect(long gen, QualitySummary.Source source, String message, int port) {
         if (!markRedirectStarted(gen, source)) {
             bridge.debug(L10n.tr("upgrade.staleRedirect"));
+            return;
+        }
+        AgentEvent selected = lastReady;
+        Credentials target = activeCredentials;
+        if (selected == null || target == null || !selected.route.approved(target)
+                || (source == QualitySummary.Source.WARMUP_REUSE && warmup != null
+                    && warmup.readyEvent(target.dedupKey()) != selected)) {
+            onRedirectNotLanded();
+            shutdown();
             return;
         }
         try {

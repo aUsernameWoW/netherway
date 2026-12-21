@@ -218,6 +218,18 @@ public final class L10n {
         def("upgrade.staleSwitch",
                 "Stale upgrade ignored: not switching after reset (room {0})",
                 "忽略过期升级：复位后不再切换（房间 {0}）");
+        def("upgrade.compare",
+                "Route check: original {0}ms, direct {1}ms (0 = unknown)",
+                "线路比较：原入口 {0}ms，直连 {1}ms（0 表示未知）");
+        def("upgrade.keepOrigin",
+                "No confirmed latency improvement; keeping the original connection",
+                "未确认直连有明显延迟优势，保留原线路");
+        def("upgrade.locked",
+                "Automatic switching disabled; keeping the original connection",
+                "已关闭自动切换，保留原线路");
+        def("upgrade.highRtt",
+                "Direct latency is too high ({0}ms); skipping automatic switching",
+                "直连延迟过高（{0}ms），跳过自动切换");
         def("upgrade.ready",
                 "Direct connection ready: port {0}, latency {1}ms, took {2}ms",
                 "直连就绪，端口 {0}，延迟 {1}ms，用时 {2}ms");

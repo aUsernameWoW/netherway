@@ -17,6 +17,7 @@ package goncp2p
 import (
 	"context"
 	"io"
+	"net"
 	"os"
 	"slices"
 	"sort"
@@ -90,7 +91,23 @@ const helloTimeout = 15 * time.Second
 // broker subscriptions now and then.
 const waitTimeout = 30 * time.Minute
 
+// LocalInterface is a local process setting, never a credential parameter:
+// a remote server must not be able to select a player's network adapter.
+// Only allow a device name, not gonc's alternative host:port bind syntax.
+func LocalInterface() (string, error) {
+	name := strings.TrimSpace(os.Getenv("NETHERWAY_P2P_INTERFACE"))
+	if name == "" {
+		return "", nil
+	}
+	nic, err := net.InterfaceByName(name)
+	if err != nil || nic.Flags&net.FlagUp == 0 || nic.Flags&net.FlagLoopback != 0 || strings.Contains(name, ":") {
+		return "", i18n.Errorf("goncp2p.invalidInterface", name)
+	}
+	return name, nil
+}
+
 type runConfig struct {
+	device  string
 	key     string
 	network string
 	brokers []string
@@ -142,6 +159,7 @@ func (impl) Run(ctx context.Context, params map[string]string, opts backend.Opti
 		}
 		opts.Diagf("%s", i18n.T("goncp2p.established",
 			info.PeerAddress, strings.Join(info.NetworksUsed, "+"), opts.BindPort))
+		logDataInterface(info, opts.Diagf)
 		return serveLocal(ctx, conn, opts)
 	}
 }
@@ -178,7 +196,9 @@ func parseParams(params map[string]string) (runConfig, error) {
 		}
 	}
 	cfg.stun = splitList(params[ParamSTUN])
-	return cfg, nil
+	device, err := LocalInterface()
+	cfg.device = device
+	return cfg, err
 }
 
 // HasOriginBroker reports whether ParamBrokers carries the BrokerOrigin

@@ -20,10 +20,12 @@ final class WarmupEntryRouter implements WarmupController.Listener {
     static final class Route {
         final Credentials credentials;
         final int port;
+        final AgentEvent event;
 
-        Route(Credentials credentials, int port) {
+        Route(Credentials credentials, AgentEvent event) {
             this.credentials = credentials;
-            this.port = port;
+            this.port = event.port();
+            this.event = event;
         }
 
         String localAddress() {
@@ -67,7 +69,13 @@ final class WarmupEntryRouter implements WarmupController.Listener {
         if (key == null || event == null || event.port() <= 0) {
             return;
         }
-        Route route = new Route(cred, event.port());
+        if (!event.route.approved(cred)) {
+            if (bridge != null) {
+                bridge.info(L10n.tr("upgrade.keepOrigin"));
+            }
+            return;
+        }
+        Route route = new Route(cred, event);
         routes.put(key, route);
         if (bridge != null) {
             bridge.info(L10n.tr("router.overridden", key, route.localAddress()));
@@ -100,7 +108,8 @@ final class WarmupEntryRouter implements WarmupController.Listener {
             return null;
         }
         ServerCandidates.Address address = ServerCandidates.parseEntry(serverAddress);
-        return address == null ? null : routes.get(key(address.host, address.port));
+        Route route = address == null ? null : routes.get(key(address.host, address.port));
+        return route != null && route.event.route.approved(route.credentials) ? route : null;
     }
 
     private static String originKey(Credentials cred) {
